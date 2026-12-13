@@ -1,6 +1,8 @@
 import asyncio
+import json
 import logging
 import os
+import tempfile
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -21,12 +23,19 @@ from telegram.ext import (
     filters,
 )
 
+# ================= СОЗЛАМАЛАР =================
 BOT_TOKEN = "8857352132:AAEUI8ZP3Mh10eBXZz2vqQxcb0lY6a92e8s"
 ADMIN_ID = 193007614
 CHANNEL_ID = "@andijon_rulda"
 CHANNEL_LINK = "https://t.me/andijon_rulda"
+AUTO_PUBLISH_THRESHOLD = 3
+STATE_FILE = "bot_state.json"
+# ==============================================
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
+)
 logger = logging.getLogger(__name__)
 
 ANDIJON_REGIONS = [
@@ -54,11 +63,94 @@ STATUS_OPTIONS = {
     "closed": "🔴 ЁПИҚ / Газ йўқ",
 }
 
+CONFIRM_WORDS = (
+    "тасдиқ",
+    "тўғри",
+    "раст",
+    "очиқ",
+    "бор",
+    "подтверж",
+    "верно",
+    "да",
+    "+",
+)
+REJECT_WORDS = (
+    "ёлғон",
+    "нотўғри",
+    "ёпиқ",
+    "газ йўқ",
+    "йўқ",
+    "фейк",
+    "нет",
+    "неверно",
+    "-",
+)
+
+STATE_LOCK = asyncio.Lock()
+
+
+def default_state() -> dict:
+    return {
+        "users": {},    # str(user_id) -> {"approved": int, "points": int, "name": str}
+        "posts": {},    # str(channel_msg_id) -> {"author_id": int, "confirm": int, "reject": int}
+        "pending": {},  # report_id -> dict
+    }
+
+
+def load_state() -> dict:
+    if not os.path.exists(STATE_FILE):
+        return default_state()
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        base = default_state()
+        if isinstance(data, dict):
+            base.update(data)
+        return base
+    except Exception as exc:
+        logger.warning("Не удалось прочитать %s: %s", STATE_FILE, exc)
+        return default_state()
+
+
+def save_state_sync(state: dict) -> None:
+    folder = os.path.dirname(os.path.abspath(STATE_FILE))
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=".state_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, STATE_FILE)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+async def persist_state(context: ContextTypes.DEFAULT_TYPE) -> None:
+    state = context.bot_data.setdefault("persistent_state", load_state())
+    async with STATE_LOCK:
+        await asyncio.to_thread(save_state_sync, state)
+
+
+def get_user_record(state: dict, user) -> dict:
+    uid = str(user.id)
+    users = state.setdefault("users", {})
+    rec = users.get(uid)
+    if not rec:
+        rec = {"approved": 0, "points": 0, "name": user.full_name}
+        users[uid] = rec
+    else:
+        rec["name"] = user.full_name
+    return rec
+
 
 def main_menu_keyboard() -> ReplyKeyboardMarkup:
     keyboard = [
         [KeyboardButton("⛽ Метан ҳолатини билиш")],
         [KeyboardButton("📢 Заправка ҳақида хабар бериш")],
+        [KeyboardButton("🏆 Менинг рейтингим / Балларим")],
         [KeyboardButton("🏢 Заправка эгалари / Реклама учун")],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
@@ -77,7 +169,9 @@ def regions_keyboard() -> InlineKeyboardMarkup:
     total = len(ANDIJON_REGIONS)
     idx = 0
     while idx < total:
-        row = [InlineKeyboardButton(ANDIJON_REGIONS[idx], callback_data="reg|" + str(idx))]
+        row = [
+            InlineKeyboardButton(ANDIJON_REGIONS[idx], callback_data="reg|" + str(idx))
+        ]
         if idx + 1 < total:
             row.append(
                 InlineKeyboardButton(
@@ -101,6 +195,8 @@ def status_keyboard() -> InlineKeyboardMarkup:
 
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message:
+        return
     context.user_data.clear()
     text = (
         "Ассалому алайкум! <b>Андижон Метан & Авто</b> ботига хуш келибсиз.\n\n"
@@ -189,9 +285,65 @@ async def location_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     await prompt_status_step(msg, context)
 
 
+async def publish_report_to_channel(
+    context: ContextTypes.DEFAULT_TYPE, item: dict, auto_mode: bool = False
+) -> int | None:
+    if item.get("photo_id"):
+        sent = await context.bot.send_photo(
+            chat_id=CHANNEL_ID,
+            photo=item["photo_id"],
+            caption=item["channel_post"],
+            parse_mode="HTML",
+        )
+    else:
+        sent = await context.bot.send_message(
+            chat_id=CHANNEL_ID,
+            text=item["channel_post"],
+            parse_mode="HTML",
+        )
+
+    state = context.bot_data.setdefault("persistent_state", load_state())
+    posts = state.setdefault("posts", {})
+    posts[str(sent.message_id)] = {
+        "author_id": item["sender_id"],
+        "confirm": 0,
+        "reject": 0,
+    }
+
+    uid = str(item["sender_id"])
+    users = state.setdefault("users", {})
+    rec = users.setdefault(uid, {"approved": 0, "points": 0, "name": ""})
+    rec["approved"] = int(rec.get("approved", 0)) + 1
+    rec["points"] = int(rec.get("points", 0)) + 10
+    await persist_state(context)
+
+    try:
+        if auto_mode:
+            await context.bot.send_message(
+                chat_id=item["sender_id"],
+                text=(
+                    "⚡️ Сиз ишончли хабарчи сифатида тасдиқлангансиз — "
+                    "хабарингиз автоматик каналга чиқарилди! (+10 балл)"
+                ),
+            )
+        else:
+            await context.bot.send_message(
+                chat_id=item["sender_id"],
+                text="✅ Хабарингиз тасдиқланди ва каналга чиқарилди! (+10 балл) Раҳмат!",
+            )
+    except Exception:
+        pass
+
+    return sent.message_id
+
+
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     if not msg or not msg.text:
+        return
+
+    if msg.chat.type != "private":
+        await handle_discussion_comment(update, context)
         return
 
     text = msg.text.strip()
@@ -212,6 +364,27 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await msg.reply_text(
             "Андижон метан заправкаларнинг сўнгги ҳолати ва навбатлар каналимизда жойлаб борилади:",
             reply_markup=kb,
+        )
+        return
+
+    if text == "🏆 Менинг рейтингим / Балларим":
+        state = context.bot_data.setdefault("persistent_state", load_state())
+        rec = get_user_record(state, user)
+        trusted = rec["approved"] >= AUTO_PUBLISH_THRESHOLD
+        status_txt = (
+            "⚡️ Ишончли хабарчи (авто-чиқариш ёқилган)"
+            if trusted
+            else "⏳ Авто-чиқаришгача: "
+            + str(max(0, AUTO_PUBLISH_THRESHOLD - rec["approved"]))
+            + " та тасдиқланган хабар"
+        )
+        await msg.reply_text(
+            "🏆 <b>Сизнинг натижангиз:</b>\n"
+            "• Тасдиқланган хабарлар: <b>" + str(rec["approved"]) + "</b>\n"
+            "• Баллар (рағбатлантириш учун): <b>" + str(rec["points"]) + "</b>\n"
+            "• Мақом: <b>" + status_txt + "</b>",
+            reply_markup=main_menu_keyboard(),
+            parse_mode="HTML",
         )
         return
 
@@ -274,17 +447,54 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     )
 
 
+async def handle_discussion_comment(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    msg = update.message
+    if not msg or not msg.text or not msg.reply_to_message:
+        return
+
+    replied = msg.reply_to_message
+    channel_post_id = getattr(replied, "forward_from_message_id", None)
+    if not channel_post_id:
+        return
+
+    state = context.bot_data.setdefault("persistent_state", load_state())
+    post_rec = state.setdefault("posts", {}).get(str(channel_post_id))
+    if not post_rec:
+        return
+
+    lower_txt = msg.text.strip().lower()
+    is_confirm = any(w in lower_txt for w in CONFIRM_WORDS)
+    is_reject = any(w in lower_txt for w in REJECT_WORDS)
+
+    if is_confirm and not is_reject:
+        post_rec["confirm"] = int(post_rec.get("confirm", 0)) + 1
+        author_rec = state.setdefault("users", {}).get(str(post_rec["author_id"]))
+        if author_rec:
+            author_rec["points"] = int(author_rec.get("points", 0)) + 2
+        await persist_state(context)
+    elif is_reject and not is_confirm:
+        post_rec["reject"] = int(post_rec.get("reject", 0)) + 1
+        author_rec = state.setdefault("users", {}).get(str(post_rec["author_id"]))
+        if author_rec:
+            author_rec["points"] = max(0, int(author_rec.get("points", 0)) - 2)
+        await persist_state(context)
+
+
 async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     user = msg.from_user
     last_report_id = context.user_data.get("last_report_id")
 
     if last_report_id and msg.photo:
-        item = context.bot_data.get(last_report_id)
+        state = context.bot_data.setdefault("persistent_state", load_state())
+        item = state.setdefault("pending", {}).get(last_report_id)
         if item:
             photo_file_id = msg.photo[-1].file_id
             item["photo_id"] = photo_file_id
             context.user_data.pop("last_report_id", None)
+            await persist_state(context)
             await _deliver_to_admin(context, user, item, report_id=last_report_id)
             await msg.reply_text(
                 "Раҳмат! Расм ҳам хабарга қўшилди ва админга юборилди.",
@@ -303,10 +513,16 @@ async def _deliver_to_admin(
 ) -> None:
     username_str = "@" + user.username if user.username else "юзернейм йўқ"
     photo_status = "Бор ✅" if item.get("photo_id") else "Йўқ"
+    state = context.bot_data.setdefault("persistent_state", load_state())
+    approved_cnt = int(
+        state.setdefault("users", {}).get(str(user.id), {}).get("approved", 0)
+    )
+
     admin_caption = (
         "📥 <b>Янги заправка хабари:</b>\n"
         "👤 Юборувчи: " + user.full_name + " (" + username_str + ")\n"
         "🆔 ID: <code>" + str(user.id) + "</code>\n"
+        "✅ Тасдиқланган хабарлари: <b>" + str(approved_cnt) + "</b>\n"
         "🖼 Расм: " + photo_status + "\n\n"
         "<b>Каналга чиқадиган кўриниш:</b>\n"
         + item["channel_post"]
@@ -338,9 +554,9 @@ async def _deliver_to_admin(
         )
 
 
-async def send_report_to_admin(
+async def create_and_handle_report(
     context: ContextTypes.DEFAULT_TYPE, user, report: dict
-) -> str:
+) -> tuple[str, bool]:
     now_str = datetime.now(ZoneInfo("Asia/Tashkent")).strftime("%H:%M")
     status_label = STATUS_OPTIONS[report["status_key"]]
     addr_text = report.get("station_address") or "Манзил кўрсатилмаган"
@@ -378,17 +594,42 @@ async def send_report_to_admin(
         "channel_post": channel_post,
         "photo_id": report.get("photo_id"),
         "sender_id": user.id,
+        "sender_name": user.full_name,
+        "sender_username": user.username or "",
     }
-    context.bot_data[report_id] = item
+
+    state = context.bot_data.setdefault("persistent_state", load_state())
+    user_rec = get_user_record(state, user)
+
+    if int(user_rec.get("approved", 0)) >= AUTO_PUBLISH_THRESHOLD:
+        await publish_report_to_channel(context, item, auto_mode=True)
+        await context.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=(
+                "⚡️ <b>Автоматик чиқарилди</b> (тасдиқланган хабарлари: "
+                + str(user_rec["approved"])
+                + "):\n\n"
+                + channel_post
+            ),
+            parse_mode="HTML",
+        )
+        return report_id, True
+
+    state.setdefault("pending", {})[report_id] = item
+    await persist_state(context)
     await _deliver_to_admin(context, user, item, report_id=report_id)
-    return report_id
+    return report_id, False
 
 
 async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not query or not query.data:
         return
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
+
     data = query.data
     user = query.from_user
 
@@ -438,14 +679,24 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         report["status_key"] = status_key
         context.user_data["step"] = None
 
-        await query.edit_message_text(
-            "📍 <b>" + report["district"] + "</b>\n"
-            "Ҳолат: <b>" + STATUS_OPTIONS[status_key] + "</b>\n\n"
-            "Хабар текширувга юборилди! (Хоҳласангиз, шу лаҳзада расм ҳам юборишингиз мумкин.)",
-            parse_mode="HTML",
-        )
-        report_id = await send_report_to_admin(context, user, report)
-        context.user_data["last_report_id"] = report_id
+        report_id, auto_published = await create_and_handle_report(context, user, report)
+
+        if auto_published:
+            await query.edit_message_text(
+                "📍 <b>" + report["district"] + "</b>\n"
+                "Ҳолат: <b>" + STATUS_OPTIONS[status_key] + "</b>\n\n"
+                "⚡️ Сиз ишончли хабарчисиз — хабар тўғридан-тўғри каналга чиқарилди!",
+                parse_mode="HTML",
+            )
+        else:
+            await query.edit_message_text(
+                "📍 <b>" + report["district"] + "</b>\n"
+                "Ҳолат: <b>" + STATUS_OPTIONS[status_key] + "</b>\n\n"
+                "Хабар текширувга юборилди! (Хоҳласангиз, шу лаҳзада расм ҳам юборишингиз мумкин.)",
+                parse_mode="HTML",
+            )
+            context.user_data["last_report_id"] = report_id
+
         context.user_data.pop("report", None)
         return
 
@@ -455,39 +706,29 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
 
         action, report_id = data.split("|", 1)
-        item = context.bot_data.get(report_id)
+        state = context.bot_data.setdefault("persistent_state", load_state())
+        pending = state.setdefault("pending", {})
+        item = pending.get(report_id)
         if not item:
             await query.edit_message_reply_markup(reply_markup=None)
             return
 
         if action == "pub":
-            if item.get("photo_id"):
-                await context.bot.send_photo(
-                    chat_id=CHANNEL_ID,
-                    photo=item["photo_id"],
-                    caption=item["channel_post"],
-                    parse_mode="HTML",
-                )
-            else:
-                await context.bot.send_message(
-                    chat_id=CHANNEL_ID,
-                    text=item["channel_post"],
-                    parse_mode="HTML",
-                )
-
+            await publish_report_to_channel(context, item, auto_mode=False)
+            status_note = "\n\n✅ <b>КАНАЛГА ЧИҚАРИЛДИ</b>"
+        else:
             try:
                 await context.bot.send_message(
                     chat_id=item["sender_id"],
-                    text="✅ Хабарингиз тасдиқланди ва каналга чиқарилди! Раҳмат!",
+                    text="❌ Узр, хабарингиз тасдиқланмади.",
                 )
             except Exception:
                 pass
-
-            status_note = "\n\n✅ <b>КАНАЛГА ЧИҚАРИЛДИ</b>"
-        else:
             status_note = "\n\n❌ <b>РАД ЭТИЛДИ</b>"
 
-        context.bot_data.pop(report_id, None)
+        pending.pop(report_id, None)
+        await persist_state(context)
+
         if query.message.caption is not None:
             await query.edit_message_caption(
                 caption=query.message.caption + status_note, parse_mode="HTML"
@@ -496,6 +737,10 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await query.edit_message_text(
                 text=query.message.text + status_note, parse_mode="HTML"
             )
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    logger.warning("Ошибка при обработке обновления: %s", context.error)
 
 
 async def healthcheck(request: web.Request) -> web.Response:
@@ -513,26 +758,55 @@ async def run_bot_and_server() -> None:
     await site.start()
     logger.info("HTTP healthcheck запущен на порту %s", port)
 
-    tg_app = Application.builder().token(BOT_TOKEN).build()
-    tg_app.add_handler(CommandHandler("start", start_cmd))
-    tg_app.add_handler(CallbackQueryHandler(callback_router))
-    tg_app.add_handler(MessageHandler(filters.LOCATION, location_handler))
-    tg_app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
-    tg_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_router))
+    backoff = 3
+    while True:
+        tg_app = (
+            Application.builder()
+            .token(BOT_TOKEN)
+            .read_timeout(15)
+            .write_timeout(15)
+            .connect_timeout(10)
+            .pool_timeout(10)
+            .build()
+        )
+        tg_app.bot_data["persistent_state"] = load_state()
+        tg_app.add_error_handler(error_handler)
 
-    await tg_app.initialize()
-    await tg_app.start()
-    await tg_app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
-    logger.info("Бот ишга тушди...")
+        tg_app.add_handler(CommandHandler("start", start_cmd))
+        tg_app.add_handler(CallbackQueryHandler(callback_router))
+        tg_app.add_handler(MessageHandler(filters.LOCATION, location_handler))
+        tg_app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
+        tg_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_router))
 
-    try:
-        while True:
-            await asyncio.sleep(3600)
-    finally:
-        await tg_app.updater.stop()
-        await tg_app.stop()
-        await tg_app.shutdown()
-        await runner.cleanup()
+        try:
+            await tg_app.initialize()
+            await tg_app.start()
+            await tg_app.updater.start_polling(
+                allowed_updates=Update.ALL_TYPES,
+                poll_interval=1.0,
+                timeout=10,
+                bootstrap_retries=-1,
+            )
+            logger.info("Бот ишга тушди...")
+            backoff = 3
+
+            while tg_app.updater and tg_app.updater.running:
+                await asyncio.sleep(5)
+        except Exception as exc:
+            logger.warning("Сбой цикла бота, перезапуск через %s сек: %s", backoff, exc)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 30)
+        finally:
+            try:
+                if tg_app.updater and tg_app.updater.running:
+                    await tg_app.updater.stop()
+            except Exception:
+                pass
+            try:
+                await tg_app.stop()
+                await tg_app.shutdown()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":
