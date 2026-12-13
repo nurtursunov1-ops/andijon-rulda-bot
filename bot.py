@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -29,6 +30,7 @@ ADMIN_ID = 193007614
 CHANNEL_ID = "@andijon_rulda"
 CHANNEL_LINK = "https://t.me/andijon_rulda"
 AUTO_PUBLISH_THRESHOLD = 3
+POST_TTL_SECONDS = 24 * 3600  # 24 соатдан кейин заправка хабарларини ўчириш
 STATE_FILE = "bot_state.json"
 # ==============================================
 
@@ -91,9 +93,10 @@ STATE_LOCK = asyncio.Lock()
 
 def default_state() -> dict:
     return {
-        "users": {},    # str(user_id) -> {"approved": int, "points": int, "name": str}
-        "posts": {},    # str(channel_msg_id) -> {"author_id": int, "confirm": int, "reject": int}
-        "pending": {},  # report_id -> dict
+        "users": {},             # str(user_id) -> {"approved": int, "points": int, "name": str}
+        "posts": {},             # str(channel_msg_id) -> {"author_id": int, "confirm": int, "reject": int}
+        "pending": {},           # report_id -> dict
+        "auto_delete_posts": {}, # str(channel_msg_id) -> {"expire_at": float}
     }
 
 
@@ -310,6 +313,11 @@ async def publish_report_to_channel(
         "reject": 0,
     }
 
+    auto_del = state.setdefault("auto_delete_posts", {})
+    auto_del[str(sent.message_id)] = {
+        "expire_at": time.time() + POST_TTL_SECONDS
+    }
+
     uid = str(item["sender_id"])
     users = state.setdefault("users", {})
     rec = users.setdefault(uid, {"approved": 0, "points": 0, "name": ""})
@@ -323,18 +331,65 @@ async def publish_report_to_channel(
                 chat_id=item["sender_id"],
                 text=(
                     "⚡️ Сиз ишончли хабарчи сифатида тасдиқлангансиз — "
-                    "хабарингиз автоматик каналга чиқарилди! (+10 балл)"
+                    "хабарингиз автоматик каналга чиқарилди! (+10 балл)\n"
+                    "⏳ Хабар 24 соатдан сўнг автоматик ўчирилади."
                 ),
             )
         else:
             await context.bot.send_message(
                 chat_id=item["sender_id"],
-                text="✅ Хабарингиз тасдиқланди ва каналга чиқарилди! (+10 балл) Раҳмат!",
+                text=(
+                    "✅ Хабарингиз тасдиқланди ва каналга чиқарилди! (+10 балл) Раҳмат!\n"
+                    "⏳ Хабар 24 соатдан сўнг автоматик ўчирилади."
+                ),
             )
     except Exception:
         pass
 
     return sent.message_id
+
+
+async def cleanup_expired_posts_loop(tg_app: Application) -> None:
+    while True:
+        try:
+            await asyncio.sleep(60)
+            state = tg_app.bot_data.get("persistent_state")
+            if not isinstance(state, dict):
+                continue
+
+            auto_del = state.get("auto_delete_posts")
+            if not isinstance(auto_del, dict) or not auto_del:
+                continue
+
+            now_ts = time.time()
+            expired_ids = [
+                msg_id
+                for msg_id, info in auto_del.items()
+                if isinstance(info, dict) and float(info.get("expire_at", 0)) <= now_ts
+            ]
+
+            if not expired_ids:
+                continue
+
+            changed = False
+            for msg_id in expired_ids:
+                try:
+                    await tg_app.bot.delete_message(
+                        chat_id=CHANNEL_ID, message_id=int(msg_id)
+                    )
+                    logger.info("Удалён пост %s из канала %s по истечении 24ч", msg_id, CHANNEL_ID)
+                except Exception as exc:
+                    logger.debug("Не удалось удалить пост %s: %s", msg_id, exc)
+                auto_del.pop(msg_id, None)
+                changed = True
+
+            if changed:
+                async with STATE_LOCK:
+                    await asyncio.to_thread(save_state_sync, state)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.warning("Ошибка в цикле автоудаления постов: %s", exc)
 
 
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -778,9 +833,11 @@ async def run_bot_and_server() -> None:
         tg_app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
         tg_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_router))
 
+        cleanup_task = None
         try:
             await tg_app.initialize()
             await tg_app.start()
+            cleanup_task = asyncio.create_task(cleanup_expired_posts_loop(tg_app))
             await tg_app.updater.start_polling(
                 allowed_updates=Update.ALL_TYPES,
                 poll_interval=1.0,
@@ -797,6 +854,12 @@ async def run_bot_and_server() -> None:
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 30)
         finally:
+            if cleanup_task and not cleanup_task.done():
+                cleanup_task.cancel()
+                try:
+                    await cleanup_task
+                except Exception:
+                    pass
             try:
                 if tg_app.updater and tg_app.updater.running:
                     await tg_app.updater.stop()
