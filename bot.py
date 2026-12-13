@@ -10,6 +10,7 @@ from telegram import (
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
     Update,
 )
 from telegram.ext import (
@@ -31,31 +32,24 @@ CHANNEL_LINK = "https://t.me/andijon_rulda"
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-ZAPRAVKA_DATA = {
-    "Андижон ш.": [
-        "Асака йўли мўлжали",
-        "Боғишамол йўналиши",
-        "Ўзбегим / Янги бозор томон",
-        "Бошқа заправка (Андижон ш.)",
-    ],
-    "Асака": [
-        "Асака марказий йўл",
-        "Асака айланма йўл",
-        "Бошқа заправка (Асака)",
-    ],
-    "Шаҳрихон": [
-        "Шаҳрихон асосий йўл",
-        "Бошқа заправка (Шаҳрихон)",
-    ],
-    "Балиқчи": [
-        "Балиқчи йўналиши",
-        "Бошқа заправка (Балиқчи)",
-    ],
-    "Хўжаобод / Олтинкўл": [
-        "Хўжаобод / Олтинкўл йўналиши",
-        "Бошқа заправка (Шу ҳудуд)",
-    ],
-}
+ANDIJON_REGIONS = [
+    "Андижон ш.",
+    "Хонобод ш.",
+    "Андижон тумани",
+    "Асака тумани",
+    "Балиқчи тумани",
+    "Бўстон тумани",
+    "Булоқбоши тумани",
+    "Избоскан тумани",
+    "Жалақудуқ тумани",
+    "Марҳамат тумани",
+    "Олтинкўл тумани",
+    "Пахтаобод тумани",
+    "Қўрғонтепа тумани",
+    "Шаҳрихон тумани",
+    "Улуғнор тумани",
+    "Хўжаобод тумани",
+]
 
 STATUS_OPTIONS = {
     "open_low": "🟢 ОЧИҚ (Навбат кам)",
@@ -73,55 +67,55 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 
-def districts_keyboard() -> InlineKeyboardMarkup:
+def location_input_keyboard() -> ReplyKeyboardMarkup:
+    keyboard = [
+        [KeyboardButton("📍 Геолокацияни юбориш", request_location=True)],
+        [KeyboardButton("⬅️ Асосий менюга қайтиш")],
+    ]
+    return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+
+
+def regions_keyboard() -> InlineKeyboardMarkup:
     rows = []
-    districts = list(ZAPRAVKA_DATA.keys())
-    for i in range(0, len(districts), 2):
-        row = [InlineKeyboardButton(districts[i], callback_data=f"dist|{i}")]
-        if i + 1 < len(districts):
+    for i in range(0, len(ANDIJON_REGIONS), 2):
+        row = [
+            InlineKeyboardButton(ANDIJON_REGIONS[i], callback_data=f"reg|{i}")
+        ]
+        if i + 1 < len(ANDIJON_REGIONS):
             row.append(
-                InlineKeyboardButton(districts[i + 1], callback_data=f"dist|{i+1}")
+                InlineKeyboardButton(
+                    ANDIJON_REGIONS[i + 1], callback_data=f"reg|{i + 1}"
+                )
             )
         rows.append(row)
     return InlineKeyboardMarkup(rows)
 
 
-def stations_keyboard(dist_idx: int) -> InlineKeyboardMarkup:
-    districts = list(ZAPRAVKA_DATA.keys())
-    dist_name = districts[dist_idx]
-    stations = ZAPRAVKA_DATA[dist_name]
-    rows = []
-    for s_idx, name in enumerate(stations):
-        rows.append(
-            [InlineKeyboardButton(f"⛽ {name}", callback_data=f"stat|{dist_idx}|{s_idx}")]
-        )
-    rows.append([InlineKeyboardButton("⬅️ Туманларга қайтиш", callback_data="back_dist")])
-    return InlineKeyboardMarkup(rows)
-
-
-def status_keyboard(dist_idx: int, s_idx: int) -> InlineKeyboardMarkup:
+def status_keyboard() -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                STATUS_OPTIONS["open_low"],
-                callback_data=f"st|{dist_idx}|{s_idx}|open_low",
+                STATUS_OPTIONS["open_low"], callback_data="st|open_low"
             )
         ],
         [
             InlineKeyboardButton(
-                STATUS_OPTIONS["open_high"],
-                callback_data=f"st|{dist_idx}|{s_idx}|open_high",
+                STATUS_OPTIONS["open_high"], callback_data="st|open_high"
             )
         ],
         [
             InlineKeyboardButton(
-                STATUS_OPTIONS["closed"],
-                callback_data=f"st|{dist_idx}|{s_idx}|closed",
+                STATUS_OPTIONS["closed"], callback_data="st|closed"
             )
         ],
         [
             InlineKeyboardButton(
-                "⬅️ Заправкаларга қайтиш", callback_data=f"dist|{dist_idx}"
+                "✏️ Манзилни ўзгартириш", callback_data="edit_addr"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "⬅️ Туман/шаҳарларга қайтиш", callback_data="back_reg"
             )
         ],
     ]
@@ -139,6 +133,86 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
+async def prompt_address_step(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, region_name: str
+) -> None:
+    context.user_data["step"] = "waiting_address"
+    context.user_data["report"] = {
+        "district": region_name,
+        "station_address": None,
+        "geo_link": None,
+        "status_key": None,
+        "photo_id": None,
+    }
+    text = (
+        f"📍 <b>{region_name}</b> танланди.\n\n"
+        "Энди заправка <b>номини ва аниқ манзилини</b> (мўлжал, кўча ёки маҳаллани) "
+        "ёзиб юборинг ёки <b>геолокация</b> юборинг:"
+    )
+    if update.callback_query:
+        await update.callback_query.message.reply_text(
+            text, reply_markup=location_input_keyboard(), parse_mode="HTML"
+        )
+    elif update.message:
+        await update.message.reply_text(
+            text, reply_markup=location_input_keyboard(), parse_mode="HTML"
+        )
+
+
+async def prompt_status_step(
+    message, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    report = context.user_data.get("report") or {}
+    region_name = report.get("district", "")
+    addr_text = report.get("station_address") or ""
+    geo_link = report.get("geo_link")
+
+    if addr_text and geo_link:
+        display_addr = f'{addr_text} (<a href="{geo_link}">Геолокация</a>)'
+    elif geo_link:
+        display_addr = f'<a href="{geo_link}">Геолокация юборилди</a>'
+    else:
+        display_addr = addr_text
+
+    context.user_data["step"] = "waiting_status"
+    text = (
+        "📍 <b>Манзил аниқланди:</b>\n"
+        f"Ҳудуд: <b>{region_name}</b>\n"
+        f"Заправка / Манзил: <b>{display_addr}</b>\n\n"
+        "<b>Ҳозирги ҳолатни танланг:</b>"
+    )
+    await message.reply_text(
+        text, reply_markup=status_keyboard(), parse_mode="HTML"
+    )
+
+
+async def location_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.message
+    if not msg or not msg.location:
+        return
+
+    if context.user_data.get("step") != "waiting_address":
+        await msg.reply_text(
+            'Аввал "📢 Заправка ҳақида хабар бериш" орқали туман ёки шаҳарни танланг.',
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    lat = msg.location.latitude
+    lon = msg.location.longitude
+    geo_url = f"https://maps.google.com/?q={lat},{lon}"
+
+    report = context.user_data.setdefault("report", {})
+    report["geo_link"] = geo_url
+    if not report.get("station_address"):
+        report["station_address"] = f"Координат: {lat:.5f}, {lon:.5f}"
+
+    await msg.reply_text(
+        "✅ Геолокация қабул қилинди.", reply_markup=main_menu_keyboard()
+    )
+    await prompt_status_step(msg, context)
+
+
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     if not msg or not msg.text:
@@ -146,6 +220,13 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     text = msg.text.strip()
     user = msg.from_user
+
+    if text == "⬅️ Асосий менюга қайтиш":
+        context.user_data.clear()
+        await msg.reply_text(
+            "Асосий менюга қайтдингиз:", reply_markup=main_menu_keyboard()
+        )
+        return
 
     if text == "⛽ Метан ҳолатини билиш":
         context.user_data.clear()
@@ -161,21 +242,22 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if text == "📢 Заправка ҳақида хабар бериш":
         context.user_data.clear()
         await msg.reply_text(
-            "Қайси туман ёки ҳудуддаги заправка ҳақида хабар бермоқчисиз?",
-            reply_markup=districts_keyboard(),
+            "Қайси туман ёки шаҳардаги метан заправка ҳақида хабар бермоқчисиз? Керакли ҳудудни танланг:",
+            reply_markup=regions_keyboard(),
         )
         return
 
     if text == "🏢 Заправка эгалари / Реклама учун":
-        context.user_data["mode"] = "partner_inquiry"
+        context.user_data.clear()
+        context.user_data["step"] = "partner_inquiry"
         await msg.reply_text(
             "Заправка иш вақти, акциялар, қулайликлар ёки реклама/ҳамкорлик бўйича "
             "хабарингизни шу ерга ёзиб юборинг. Админ сиз билан боғланади."
         )
         return
 
-    if context.user_data.get("mode") == "partner_inquiry":
-        context.user_data["mode"] = None
+    if context.user_data.get("step") == "partner_inquiry":
+        context.user_data.clear()
         username_str = f"@{user.username}" if user.username else "юзернейм йўқ"
         admin_text = (
             "🏢 <b>Янги мурожаат (Заправка эгаси / Реклама):</b>\n"
@@ -192,6 +274,24 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
         return
 
+    if context.user_data.get("step") == "waiting_address":
+        if len(text) < 4:
+            await msg.reply_text(
+                "Илтимос, заправка <b>номини ва аниқ манзилини</b> батафсилроқ ёзинг "
+                "ёки <b>геолокация</b> юборинг, токи ҳайдовчилар адашмасин.",
+                reply_markup=location_input_keyboard(),
+                parse_mode="HTML",
+            )
+            return
+
+        report = context.user_data.setdefault("report", {})
+        report["station_address"] = text
+        await msg.reply_text(
+            "✅ Манзил қабул қилинди.", reply_markup=main_menu_keyboard()
+        )
+        await prompt_status_step(msg, context)
+        return
+
     await msg.reply_text(
         "Илтимос, пастдаги тугмалардан фойдаланинг ёки /start ни босинг.",
         reply_markup=main_menu_keyboard(),
@@ -201,55 +301,39 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     user = msg.from_user
-    pending = context.user_data.get("pending_report")
+    last_report_id = context.user_data.get("last_report_id")
 
-    if pending and msg.photo:
-        photo_file_id = msg.photo[-1].file_id
-        pending["photo_id"] = photo_file_id
-        context.user_data["pending_report"] = pending
-        await send_report_to_admin(context, user, pending)
-        context.user_data.pop("pending_report", None)
-        await msg.reply_text(
-            "Раҳмат! Расмли хабарингиз текширувга юборилди.",
-            reply_markup=main_menu_keyboard(),
-        )
-    else:
-        await msg.reply_text(
-            'Аввал "📢 Заправка ҳақида хабар бериш" орқали туман, заправка ва ҳолатни танланг.',
-            reply_markup=main_menu_keyboard(),
-        )
+    if last_report_id and msg.photo:
+        item = context.bot_data.get(last_report_id)
+        if item:
+            photo_file_id = msg.photo[-1].file_id
+            item["photo_id"] = photo_file_id
+            context.user_data.pop("last_report_id", None)
+            await _deliver_to_admin(context, user, item, report_id=last_report_id)
+            await msg.reply_text(
+                "Раҳмат! Расм ҳам хабарга қўшилди ва админга юборилди.",
+                reply_markup=main_menu_keyboard(),
+            )
+            return
 
-
-async def send_report_to_admin(
-    context: ContextTypes.DEFAULT_TYPE, user, report: dict
-) -> None:
-    now_str = datetime.now(ZoneInfo("Asia/Tashkent")).strftime("%H:%M")
-    status_label = STATUS_OPTIONS[report["status_key"]]
-    username_str = f"@{user.username}" if user.username else "юзернейм йўқ"
-
-    channel_post = (
-        f"<b>{status_label}</b>\n"
-        f"📍 <b>Жой:</b> {report['district']} — {report['station']}\n"
-        f"🕒 <b>Вақт:</b> {now_str}\n\n"
-        f"📢 Хабар бериш: @{context.bot.username}\n"
-        f"👉 Канал: {CHANNEL_LINK}"
+    await msg.reply_text(
+        'Аввал "📢 Заправка ҳақида хабар бериш" орқали туман/шаҳар, манзил ва ҳолатни танланг.',
+        reply_markup=main_menu_keyboard(),
     )
 
+
+async def _deliver_to_admin(
+    context: ContextTypes.DEFAULT_TYPE, user, item: dict, report_id: str
+) -> None:
+    username_str = f"@{user.username}" if user.username else "юзернейм йўқ"
     admin_caption = (
         "📥 <b>Янги заправка хабари:</b>\n"
         f"👤 Юборувчи: {user.full_name} ({username_str})\n"
         f"🆔 ID: <code>{user.id}</code>\n"
-        f"🖼 Расм: {'Бор ✅' if report.get('photo_id') else 'Йўқ'}\n\n"
+        f"🖼 Расм: {'Бор ✅' if item.get('photo_id') else 'Йўқ'}\n\n"
         "<b>Каналга чиқадиган кўриниш:</b>\n"
-        f"{channel_post}"
+        f"{item['channel_post']}"
     )
-
-    report_id = f"{user.id}_{now_str}_{report['station'][:10]}"
-    context.bot_data[report_id] = {
-        "channel_post": channel_post,
-        "photo_id": report.get("photo_id"),
-        "sender_id": user.id,
-    }
 
     kb = InlineKeyboardMarkup(
         [
@@ -262,10 +346,10 @@ async def send_report_to_admin(
         ]
     )
 
-    if report.get("photo_id"):
+    if item.get("photo_id"):
         await context.bot.send_photo(
             chat_id=ADMIN_ID,
-            photo=report["photo_id"],
+            photo=item["photo_id"],
             caption=admin_caption,
             reply_markup=kb,
             parse_mode="HTML",
@@ -279,151 +363,25 @@ async def send_report_to_admin(
         )
 
 
-async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    if not query or not query.data:
-        return
-    await query.answer()
-    data = query.data
-    user = query.from_user
+async def send_report_to_admin(
+    context: ContextTypes.DEFAULT_TYPE, user, report: dict
+) -> str:
+    now_str = datetime.now(ZoneInfo("Asia/Tashkent")).strftime("%H:%M")
+    status_label = STATUS_OPTIONS[report["status_key"]]
+    addr_text = report.get("station_address") or "Манзил кўрсатилмаган"
+    geo_link = report.get("geo_link")
 
-    if data == "back_dist":
-        await query.edit_message_text(
-            "Қайси туман ёки ҳудуддаги заправка ҳақида хабар бермоқчисиз?",
-            reply_markup=districts_keyboard(),
-        )
-        return
+    if geo_link:
+        place_line = f'📍 <b>Жой:</b> {report["district"]} — {addr_text} (<a href="{geo_link}">Харита</a>)'
+    else:
+        place_line = f'📍 <b>Жой:</b> {report["district"]} — {addr_text}'
 
-    if data.startswith("dist|"):
-        dist_idx = int(data.split("|")[1])
-        dist_name = list(ZAPRAVKA_DATA.keys())[dist_idx]
-        await query.edit_message_text(
-            f"<b>{dist_name}</b> — заправкани танланг:",
-            reply_markup=stations_keyboard(dist_idx),
-            parse_mode="HTML",
-        )
-        return
+    channel_post = (
+        f"<b>{status_label}</b>\n"
+        f"{place_line}\n"
+        f"🕒 <b>Вақт:</b> {now_str}\n\n"
+        f"📢 Хабар бериш: @{context.bot.username}\n"
+        f"👉 Канал: {CHANNEL_LINK}"
+    )
 
-    if data.startswith("stat|"):
-        _, d_str, s_str = data.split("|")
-        dist_idx, s_idx = int(d_str), int(s_str)
-        dist_name = list(ZAPRAVKA_DATA.keys())[dist_idx]
-        station_name = ZAPRAVKA_DATA[dist_name][s_idx]
-        await query.edit_message_text(
-            f"📍 <b>{dist_name} — {station_name}</b>\n\nҲозирги ҳолатни танланг:",
-            reply_markup=status_keyboard(dist_idx, s_idx),
-            parse_mode="HTML",
-        )
-        return
-
-    if data.startswith("st|"):
-        _, d_str, s_str, status_key = data.split("|")
-        dist_idx, s_idx = int(d_str), int(s_str)
-        dist_name = list(ZAPRAVKA_DATA.keys())[dist_idx]
-        station_name = ZAPRAVKA_DATA[dist_name][s_idx]
-
-        report = {
-            "district": dist_name,
-            "station": station_name,
-            "status_key": status_key,
-            "photo_id": None,
-        }
-        context.user_data["pending_report"] = report
-
-        await query.edit_message_text(
-            f"📍 <b>{dist_name} — {station_name}</b>\n"
-            f"Ҳолат: <b>{STATUS_OPTIONS[status_key]}</b>\n\n"
-            "Хабар юборилмоқда... (Хоҳласангиз, шу лаҳзада заправка расмини ҳам юборишингиз мумкин.)",
-            parse_mode="HTML",
-        )
-        await send_report_to_admin(context, user, report)
-        context.user_data.pop("pending_report", None)
-        return
-
-    if data.startswith("pub|") or data.startswith("rej|"):
-        if user.id != ADMIN_ID:
-            await query.answer("Фақат админ тасдиқлай олади.", show_alert=True)
-            return
-
-        action, report_id = data.split("|", 1)
-        item = context.bot_data.get(report_id)
-        if not item:
-            await query.edit_message_reply_markup(reply_markup=None)
-            return
-
-        if action == "pub":
-            if item.get("photo_id"):
-                await context.bot.send_photo(
-                    chat_id=CHANNEL_ID,
-                    photo=item["photo_id"],
-                    caption=item["channel_post"],
-                    parse_mode="HTML",
-                )
-            else:
-                await context.bot.send_message(
-                    chat_id=CHANNEL_ID,
-                    text=item["channel_post"],
-                    parse_mode="HTML",
-                )
-
-            try:
-                await context.bot.send_message(
-                    chat_id=item["sender_id"],
-                    text="✅ Хабарингиз тасдиқланди ва каналга чиқарилди! Раҳмат!",
-                )
-            except Exception:
-                pass
-
-            status_note = "\n\n✅ <b>КАНАЛГА ЧИҚАРИЛДИ</b>"
-        else:
-            status_note = "\n\n❌ <b>РАД ЭТИЛДИ</b>"
-
-        context.bot_data.pop(report_id, None)
-        if query.message.caption is not None:
-            await query.edit_message_caption(
-                caption=query.message.caption + status_note, parse_mode="HTML"
-            )
-        else:
-            await query.edit_message_text(
-                text=query.message.text + status_note, parse_mode="HTML"
-            )
-
-
-async def healthcheck(request: web.Request) -> web.Response:
-    return web.Response(text="OK")
-
-
-async def run_bot_and_server() -> None:
-    port = int(os.environ.get("PORT", "10000"))
-
-    web_app = web.Application()
-    web_app.router.add_get("/", healthcheck)
-    runner = web.AppRunner(web_app)
-    await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", port)
-    await site.start()
-    logger.info("HTTP healthcheck запущен на порту %s", port)
-
-    tg_app = Application.builder().token(BOT_TOKEN).build()
-    tg_app.add_handler(CommandHandler("start", start_cmd))
-    tg_app.add_handler(CallbackQueryHandler(callback_router))
-    tg_app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
-    tg_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_router))
-
-    await tg_app.initialize()
-    await tg_app.start()
-    await tg_app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
-    logger.info("Бот ишга тушди...")
-
-    try:
-        while True:
-            await asyncio.sleep(3600)
-    finally:
-        await tg_app.updater.stop()
-        await tg_app.stop()
-        await tg_app.shutdown()
-        await runner.cleanup()
-
-
-if __name__ == "__main__":
-    asyncio.run(run_bot_and_server())
+    report_id = f"{
