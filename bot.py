@@ -1,32 +1,32 @@
 import asyncio
-импорт логирования
+import logging
 import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
-импорт из Telegram (
-    Встроенная кнопка клавиатуры,
+from telegram import (
+    InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
-    Обновить,
+    Update,
 )
 from telegram.ext import (
-    Приложение,
+    Application,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
-    фильтры,
+    filters,
 )
 
-# ================ СОЗЛАМАЛАР (ТЎҒРИЛАНГАН) ================
+# ================= СОЗЛАМАЛАР =================
 BOT_TOKEN = "8857352132:AAEUI8ZP3Mh10eBXZz2vqQxcb0lY6a92e8s"
 ADMIN_ID = 193007614
 CHANNEL_ID = "@andijon_rulda"
 CHANNEL_LINK = "https://t.me/andijon_rulda"
-# ===========================================================
+# ==============================================
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ ZAPRAVKA_DATA = {
     "Андижон ш.": [
         "Асака йўли мўлжали",
         "Боғишамол йўналиши",
-        "Ўзбегим / Янги бозор тоон",
+        "Ўзбегим / Янги бозор томон",
         "Бошқа заправка (Андижон ш.)",
     ],
     "Асака": [
@@ -51,16 +51,16 @@ ZAPRAVKA_DATA = {
         "Балиқчи йўналиши",
         "Бошқа заправка (Балиқчи)",
     ],
-    "Хўжаобод/Олтинкўл": [
-        "Хўжаобод/Олтинкўл йўналиши",
-        «Бошқа заправка (Шу ҳудуд)»,
+    "Хўжаобод / Олтинкўл": [
+        "Хўжаобод / Олтинкўл йўналиши",
+        "Бошқа заправка (Шу ҳудуд)",
     ],
 }
 
 STATUS_OPTIONS = {
     "open_low": "🟢 ОЧИҚ (Навбат кам)",
     "open_high": "🟡 ОЧИҚ (Навбат кўп)",
-    "закрыто": "🔴 ЁПИҚ / Газ йўқ",
+    "closed": "🔴 ЁПИҚ / Газ йўқ",
 }
 
 
@@ -68,17 +68,17 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
     keyboard = [
         [KeyboardButton("⛽ Метан ҳолатини билиш")],
         [KeyboardButton("📢 Заправка ҳақида хабар бериш")],
-        [KeyboardButton("🏢 Заправка новостей / Реклама учун")],
+        [KeyboardButton("🏢 Заправка эгалари / Реклама учун")],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 
 def districts_keyboard() -> InlineKeyboardMarkup:
-    строки = []
+    rows = []
     districts = list(ZAPRAVKA_DATA.keys())
     for i in range(0, len(districts), 2):
         row = [InlineKeyboardButton(districts[i], callback_data=f"dist|{i}")]
-        если i + 1 < len(districts):
+        if i + 1 < len(districts):
             row.append(
                 InlineKeyboardButton(districts[i + 1], callback_data=f"dist|{i+1}")
             )
@@ -90,7 +90,7 @@ def stations_keyboard(dist_idx: int) -> InlineKeyboardMarkup:
     districts = list(ZAPRAVKA_DATA.keys())
     dist_name = districts[dist_idx]
     stations = ZAPRAVKA_DATA[dist_name]
-    строки = []
+    rows = []
     for s_idx, name in enumerate(stations):
         rows.append(
             [InlineKeyboardButton(f"⛽ {name}", callback_data=f"stat|{dist_idx}|{s_idx}")]
@@ -100,28 +100,28 @@ def stations_keyboard(dist_idx: int) -> InlineKeyboardMarkup:
 
 
 def status_keyboard(dist_idx: int, s_idx: int) -> InlineKeyboardMarkup:
-    строки = [
+    rows = [
         [
-            Встроенная кнопка клавиатуры (
+            InlineKeyboardButton(
                 STATUS_OPTIONS["open_low"],
                 callback_data=f"st|{dist_idx}|{s_idx}|open_low",
             )
         ],
         [
-            Встроенная кнопка клавиатуры (
+            InlineKeyboardButton(
                 STATUS_OPTIONS["open_high"],
                 callback_data=f"st|{dist_idx}|{s_idx}|open_high",
             )
         ],
         [
-            Встроенная кнопка клавиатуры (
+            InlineKeyboardButton(
                 STATUS_OPTIONS["closed"],
                 callback_data=f"st|{dist_idx}|{s_idx}|closed",
             )
         ],
         [
-            Встроенная кнопка клавиатуры (
-                "⬅️ Заправка қайтиш", callback_data=f"dist|{dist_idx}"
+            InlineKeyboardButton(
+                "⬅️ Заправкаларга қайтиш", callback_data=f"dist|{dist_idx}"
             )
         ],
     ]
@@ -130,22 +130,22 @@ def status_keyboard(dist_idx: int, s_idx: int) -> InlineKeyboardMarkup:
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data.clear()
-    текст = (
-        "Ассалому алайкум! <b>Андижон Метан и Авто</b> ботига хуш келибсиз.\n\n"
+    text = (
+        "Ассалому алайкум! <b>Андижон Метан & Авто</b> ботига хуш келибсиз.\n\n"
         "Пастдаги тугмалардан керакли бўлимни танланг:"
     )
     await update.message.reply_text(
-        текст, reply_markup=main_menu_keyboard(), parse_mode="HTML"
+        text, reply_markup=main_menu_keyboard(), parse_mode="HTML"
     )
 
 
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     if not msg or not msg.text:
-        возврат
+        return
 
-    текст = msg.text.strip()
-    пользователь = msg.from_user
+    text = msg.text.strip()
+    user = msg.from_user
 
     if text == "⛽ Метан ҳолатини билиш":
         context.user_data.clear()
@@ -153,10 +153,10 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             [[InlineKeyboardButton("📢 Каналга ўтиш", url=CHANNEL_LINK)]]
         )
         await msg.reply_text(
-            "Андижон метан заправкаларнинг сўнгги ҳолати ва навбатлар каналаимизда жойлаб борилади:",
+            "Андижон метан заправкаларнинг сўнгги ҳолати ва навбатлар каналимизда жойлаб борилади:",
             reply_markup=kb,
         )
-        возврат
+        return
 
     if text == "📢 Заправка ҳақида хабар бериш":
         context.user_data.clear()
@@ -164,21 +164,21 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             "Қайси туман ёки ҳудуддаги заправка ҳақида хабар бермоқчисиз?",
             reply_markup=districts_keyboard(),
         )
-        возврат
+        return
 
-    if text == "🏢 Заправка новостей / Реклама учун":
+    if text == "🏢 Заправка эгалари / Реклама учун":
         context.user_data["mode"] = "partner_inquiry"
         await msg.reply_text(
-            "Заправка иш вақти, акциялар, қулайликлар ёки рекламы/ҳамкорлик бўйича"
-            "Хабарингизни шу эрга ёзиб юборинг. Админ сиз билан боғланади."
+            "Заправка иш вақти, акциялар, қулайликлар ёки реклама/ҳамкорлик бўйича "
+            "хабарингизни шу ерга ёзиб юборинг. Админ сиз билан боғланади."
         )
-        возврат
+        return
 
     if context.user_data.get("mode") == "partner_inquiry":
         context.user_data["mode"] = None
         username_str = f"@{user.username}" if user.username else "юзернейм йўқ"
         admin_text = (
-            "🏢 <b>Янги мужожать (Заправка эгаси / Реклама):</b>\n"
+            "🏢 <b>Янги мурожаат (Заправка эгаси / Реклама):</b>\n"
             f"👤 Фойдаланувчи: {user.full_name} ({username_str})\n"
             f"🆔 ID: <code>{user.id}</code>\n\n"
             f"📝 Хабар:\n{text}"
@@ -187,23 +187,23 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             chat_id=ADMIN_ID, text=admin_text, parse_mode="HTML"
         )
         await msg.reply_text(
-            "Раҳмат! Мурожатингиз админга юборилди.",
+            "Раҳмат! Мурожаатингиз админга юборилди.",
             reply_markup=main_menu_keyboard(),
         )
-        возврат
+        return
 
     await msg.reply_text(
-        "Илтимос, пастдаги тугмалардан фойдаланнинг ёки /start ни босинг.",
+        "Илтимос, пастдаги тугмалардан фойдаланинг ёки /start ни босинг.",
         reply_markup=main_menu_keyboard(),
     )
 
 
 async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
-    пользователь = msg.from_user
+    user = msg.from_user
     pending = context.user_data.get("pending_report")
 
-    если ожидается и msg.photo:
+    if pending and msg.photo:
         photo_file_id = msg.photo[-1].file_id
         pending["photo_id"] = photo_file_id
         context.user_data["pending_report"] = pending
@@ -213,16 +213,16 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "Раҳмат! Расмли хабарингиз текширувга юборилди.",
             reply_markup=main_menu_keyboard(),
         )
-    иначе:
+    else:
         await msg.reply_text(
-            «Аввал «📢 Заправка ҳақида хабар бериш» орқали туман, заправка ва ҳолатни танланг.",
+            'Аввал "📢 Заправка ҳақида хабар бериш" орқали туман, заправка ва ҳолатни танланг.',
             reply_markup=main_menu_keyboard(),
         )
 
 
 async def send_report_to_admin(
-    контекст: ContextTypes.DEFAULT_TYPE, пользователь, отчет: словарь
-) -> Нет:
+    context: ContextTypes.DEFAULT_TYPE, user, report: dict
+) -> None:
     now_str = datetime.now(ZoneInfo("Asia/Tashkent")).strftime("%H:%M")
     status_label = STATUS_OPTIONS[report["status_key"]]
     username_str = f"@{user.username}" if user.username else "юзернейм йўқ"
@@ -236,7 +236,7 @@ async def send_report_to_admin(
     )
 
     admin_caption = (
-        "📥 <b>Янг заправка хабари:</b>\n"
+        "📥 <b>Янги заправка хабари:</b>\n"
         f"👤 Юборувчи: {user.full_name} ({username_str})\n"
         f"🆔 ID: <code>{user.id}</code>\n"
         f"🖼 Расм: {'Бор ✅' if report.get('photo_id') else 'Йўқ'}\n\n"
@@ -254,15 +254,15 @@ async def send_report_to_admin(
     kb = InlineKeyboardMarkup(
         [
             [
-                Встроенная кнопка клавиатуры (
-                    " ✅ Каналга чиқариш", callback_data=f"pub|{report_id}"
+                InlineKeyboardButton(
+                    "✅ Каналга чиқариш", callback_data=f"pub|{report_id}"
                 ),
                 InlineKeyboardButton("❌ Рад этиш", callback_data=f"rej|{report_id}"),
             ]
         ]
     )
 
-    Если report.get("photo_id"):
+    if report.get("photo_id"):
         await context.bot.send_photo(
             chat_id=ADMIN_ID,
             photo=report["photo_id"],
@@ -270,7 +270,7 @@ async def send_report_to_admin(
             reply_markup=kb,
             parse_mode="HTML",
         )
-    иначе:
+    else:
         await context.bot.send_message(
             chat_id=ADMIN_ID,
             text=admin_caption,
@@ -281,42 +281,42 @@ async def send_report_to_admin(
 
 async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    если не запрос или не данные запроса:
-        возврат
+    if not query or not query.data:
+        return
     await query.answer()
     data = query.data
-    пользователь = запрос.from_user
+    user = query.from_user
 
-    если data == "back_dist":
+    if data == "back_dist":
         await query.edit_message_text(
             "Қайси туман ёки ҳудуддаги заправка ҳақида хабар бермоқчисиз?",
             reply_markup=districts_keyboard(),
         )
-        возврат
+        return
 
-    Если data.startswith("dist|"):
+    if data.startswith("dist|"):
         dist_idx = int(data.split("|")[1])
         dist_name = list(ZAPRAVKA_DATA.keys())[dist_idx]
         await query.edit_message_text(
-            f"<b>{dist_name}</b> — исправлены адреса:",
+            f"<b>{dist_name}</b> — заправкани танланг:",
             reply_markup=stations_keyboard(dist_idx),
             parse_mode="HTML",
         )
-        возврат
+        return
 
-    Если data.startswith("stat|"):
+    if data.startswith("stat|"):
         _, d_str, s_str = data.split("|")
         dist_idx, s_idx = int(d_str), int(s_str)
         dist_name = list(ZAPRAVKA_DATA.keys())[dist_idx]
         station_name = ZAPRAVKA_DATA[dist_name][s_idx]
         await query.edit_message_text(
-            f"📍 <b>{dist_name} — {station_name</b>\n\nҲозирги ҳолатни танланг:",
+            f"📍 <b>{dist_name} — {station_name}</b>\n\nҲозирги ҳолатни танланг:",
             reply_markup=status_keyboard(dist_idx, s_idx),
             parse_mode="HTML",
         )
-        возврат
+        return
 
-    Если data.startswith("st|"):
+    if data.startswith("st|"):
         _, d_str, s_str, status_key = data.split("|")
         dist_idx, s_idx = int(d_str), int(s_str)
         dist_name = list(ZAPRAVKA_DATA.keys())[dist_idx]
@@ -324,9 +324,9 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
         report = {
             "district": dist_name,
-            "станция": station_name,
+            "station": station_name,
             "status_key": status_key,
-            "photo_id": Нет,
+            "photo_id": None,
         }
         context.user_data["pending_report"] = report
 
@@ -336,54 +336,54 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             "Хабар юборилмоқда... (Хоҳласангиз, шу лаҳзада заправка расмини ҳам юборишингиз мумкин.)",
             parse_mode="HTML",
         )
-        Ожидание отправки отчета администратору (context, user, report)
+        await send_report_to_admin(context, user, report)
         context.user_data.pop("pending_report", None)
-        возврат
+        return
 
     if data.startswith("pub|") or data.startswith("rej|"):
-        если user.id != ADMIN_ID:
+        if user.id != ADMIN_ID:
             await query.answer("Фақат админ тасдиқлай олади.", show_alert=True)
-            возврат
+            return
 
-        действие, report_id = data.split("|", 1)
+        action, report_id = data.split("|", 1)
         item = context.bot_data.get(report_id)
-        если не элемент:
+        if not item:
             await query.edit_message_reply_markup(reply_markup=None)
-            возврат
+            return
 
-        если action == "pub":
-            Если item.get("photo_id"):
+        if action == "pub":
+            if item.get("photo_id"):
                 await context.bot.send_photo(
                     chat_id=CHANNEL_ID,
                     photo=item["photo_id"],
                     caption=item["channel_post"],
                     parse_mode="HTML",
                 )
-            иначе:
+            else:
                 await context.bot.send_message(
                     chat_id=CHANNEL_ID,
                     text=item["channel_post"],
                     parse_mode="HTML",
                 )
 
-            попробуйте:
+            try:
                 await context.bot.send_message(
                     chat_id=item["sender_id"],
-                    text=" ✅ Хабарингиз тасдиқланди в канал чиқарилди! Раҳмат!",
+                    text="✅ Хабарингиз тасдиқланди ва каналга чиқарилди! Раҳмат!",
                 )
-            кроме исключения:
-                пароль
+            except Exception:
+                pass
 
-            status_note = "\n\nвещество <b>КАНАЛГА ЧИҚАРИЛДИ</b>"
-        иначе:
+            status_note = "\n\n✅ <b>КАНАЛГА ЧИҚАРИЛДИ</b>"
+        else:
             status_note = "\n\n❌ <b>РАД ЭТИЛДИ</b>"
 
         context.bot_data.pop(report_id, None)
-        если query.message.caption не равен None:
+        if query.message.caption is not None:
             await query.edit_message_caption(
                 caption=query.message.caption + status_note, parse_mode="HTML"
             )
-        иначе:
+        else:
             await query.edit_message_text(
                 text=query.message.text + status_note, parse_mode="HTML"
             )
@@ -400,9 +400,9 @@ async def run_bot_and_server() -> None:
     web_app.router.add_get("/", healthcheck)
     runner = web.AppRunner(web_app)
     await runner.setup()
-    сайт = web.TCPSite(runner, "0.0.0.0", port)
+    site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
-    logger.info("Проверка работоспособности HTTP запущена на порту %s", порт)
+    logger.info("HTTP healthcheck запущен на порту %s", port)
 
     tg_app = Application.builder().token(BOT_TOKEN).build()
     tg_app.add_handler(CommandHandler("start", start_cmd))
@@ -415,15 +415,15 @@ async def run_bot_and_server() -> None:
     await tg_app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
     logger.info("Бот ишга тушди...")
 
-    попробуйте:
+    try:
         while True:
             await asyncio.sleep(3600)
-    наконец:
+    finally:
         await tg_app.updater.stop()
         await tg_app.stop()
         await tg_app.shutdown()
         await runner.cleanup()
 
 
-если __name__ == "__main__":
+if __name__ == "__main__":
     asyncio.run(run_bot_and_server())
